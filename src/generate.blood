@@ -1,0 +1,306 @@
+/// Writes `src/r4_table.blood` from HL7's R4 definitions.
+///
+/// Run `tools/fetch-definitions.sh`, then `blood run rhesus.generate.main`. To support another
+/// resource, add its name to `SUPPORTED` and run it again.
+namespace rhesus.generate
+
+/// The resources Rhesus can check.
+const SUPPORTED: [str; 2] = ["Observation", "Patient"]
+
+const TYPES_FILE: str = "definitions/profiles-types.json"
+const RESOURCES_FILE: str = "definitions/profiles-resources.json"
+const TABLE_FILE: str = "src/r4_table.blood"
+
+/// The definitions contain something the generator does not understand.
+@derive(Eq, Show)
+pub struct Unclear {
+    pub what: str
+}
+
+priv struct RawField {
+    name: str
+    element: str
+    type_name: str
+    required: bool
+    many: bool
+    plain: bool
+}
+
+priv struct RawType {
+    name: str
+    form: rhesus.rules.Form
+    pattern: str
+    max_length: u64
+    fields: Vec<RawField>
+}
+
+/// Where a definition is: which file, and its position in that file's entries.
+@derive(Copy)
+priv struct Place {
+    file: u64
+    entry: u64
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(found) { return found.as_str() ?? "" }
+    ""
+}
+
+priv fn last_part(s: str, separator: u8) -> str {
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == separator { start = i + 1 }
+    }
+    let tail: view str = s[start..]
+    tail.to_owned()
+}
+
+priv fn capitalised(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        out.push_byte(if i == 0 && c >= 'a' && c <= 'z' { c - 32 } else { c })
+    }
+    out
+}
+
+priv fn definition(files: Vec<std.json.Value>, place: Place) -> view std.json.Value from { files } fails { Unclear } {
+    if files[place.file].get_view("entry") is .Some(entries) {
+        if entries.at_view(place.entry) is .Some(entry) {
+            if entry.get_view("resource") is .Some(resource) { return resource }
+        }
+    }
+    fail Unclear { what: "an entry without a resource" }
+}
+
+priv fn elements(def: std.json.Value) -> view std.json.Value from { def } fails { Unclear } {
+    if def.get_view("snapshot") is .Some(snapshot) {
+        if snapshot.get_view("element") is .Some(list) { return list }
+    }
+    fail Unclear { what: "a definition without a snapshot" }
+}
+
+priv fn extension_value(v: std.json.Value, url_end: str, value_key: str) -> str {
+    let .Some(list) = v.get_view("extension") else { return "" }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(ext) {
+            if text_at(ext, "url").ends_with(url_end) { return text_at(ext, value_key) }
+        }
+    }
+    ""
+}
+
+/// Follows `baseDefinition` from a primitive to the type that decides its JSON form.
+priv fn primitive(files: Vec<std.json.Value>, places: Map<str, Place>, name: str) -> RawType fails { Unclear } {
+    let form: rhesus.rules.Form = .Text
+    let pattern: str = ""
+    let max_length: u64 = 0
+    let current: str = name.clone()
+    while places.lookup(current) is .Some(place) {
+        let def = definition(files, place)?
+        if text_at(def, "kind") != "primitive-type" { break }
+        if current == "boolean" { form = .Bool }
+        if current == "integer" || current == "decimal" { form = .Number }
+        let list = elements(def)?
+        for i in 0..list.len() {
+            let .Some(e) = list.at_view(i) else { continue }
+            if text_at(e, "path") != "$current.value" { continue }
+            if current == name {
+                if e.get_view("type") is .Some(types) {
+                    if types.at_view(0) is .Some(t) { pattern = extension_value(t, "/regex", "valueString") }
+                }
+            }
+            if max_length == 0 {
+                if e.get_view("maxLength") is .Some(n) { max_length = n.as_u64() ?? 0 }
+            }
+        }
+        current = last_part(text_at(def, "baseDefinition"), '/')
+    }
+    RawType { name: name.clone(), form, pattern, max_length, fields: [] }
+}
+
+priv fn has_children(list: std.json.Value, path: str) -> bool {
+    let start = "$path."
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(e) {
+            if text_at(e, "path").starts_with(start) { return true }
+        }
+    }
+    false
+}
+
+/// The rule type for one entry of an element's `type` list.
+priv fn type_name(t: std.json.Value, list: std.json.Value, path: str) -> str fails { Unclear } {
+    let code = text_at(t, "code")
+    if code.starts_with("http://hl7.org/fhirpath/") {
+        return extension_value(t, "/structuredefinition-fhir-type", "valueUrl")
+    }
+    if (code == "BackboneElement" || code == "Element") && has_children(list, path) { return path.clone() }
+    if t.get_view("profile") is .Some(profiles) {
+        let profile = if profiles.at_view(0) is .Some(p) { p.as_str() ?? "" } else { "" }
+        if profiles.len() == 1 && profile == "http://hl7.org/fhir/StructureDefinition/SimpleQuantity" {
+            return "SimpleQuantity"
+        }
+        fail Unclear { what: "$path has a data type profile that is not supported" }
+    }
+    code
+}
+
+priv fn complex(files: Vec<std.json.Value>, places: Map<str, Place>, name: str) -> RawType fails { Unclear } {
+    let owner = if name.contains(".") { name.split(".")[0].clone() } else { name.clone() }
+    let .Some(place) = places.lookup(owner) else { fail Unclear { what: "no definition of $name" } }
+    let def = definition(files, place)?
+    let list = elements(def)?
+    let is_resource = text_at(def, "kind") == "resource" && owner == name
+    let root = if list.at_view(0) is .Some(first) { text_at(first, "path") } else { "" }
+    let parent = if owner == name { root } else { name.clone() }
+    let start = "$parent."
+    let fields: Vec<RawField> = []
+    for i in 0..list.len() {
+        let .Some(e) = list.at_view(i) else { continue }
+        let path = text_at(e, "path")
+        if !path.starts_with(start) { continue }
+        let tail: view str = path[start.len()..]
+        let element = tail.to_owned()
+        if element.contains(".") { continue }
+        let max = text_at(e, "max")
+        let min: u64 = if e.get_view("min") is .Some(n) { n.as_u64() ?? 99 } else { 99 }
+        if max == "0" { continue }
+        if min > 1 || (max != "1" && max != "*") { fail Unclear { what: "$path has cardinality $min..$max" } }
+        let required = min == 1
+        let many = max == "*"
+        let reference = text_at(e, "contentReference")
+        if !reference.is_empty() {
+            fields.push(RawField { name: element.clone(), element, type_name: last_part(reference, '#'), required, many, plain: false })
+            continue
+        }
+        let .Some(types) = e.get_view("type") else { fail Unclear { what: "$path has no type" } }
+        let choice = element.ends_with("[x]")
+        if !choice && types.len() != 1 { fail Unclear { what: "$path has several types" } }
+        for k in 0..types.len() {
+            let .Some(t) = types.at_view(k) else { continue }
+            let code = text_at(t, "code")
+            let kind = type_name(t, list, path)?
+            let plain = code.starts_with("http://hl7.org/fhirpath/")
+            // Correction (VAL-10): the definitions type a resource's id as a plain string.
+            if is_resource && element == "id" { kind = "id" }
+            let field = if choice { "${element[..element.len() - 3]}${capitalised(code)}" } else { element.clone() }
+            fields.push(RawField { name: field, element: element.clone(), type_name: kind, required, many, plain })
+        }
+    }
+    if fields.is_empty() { fail Unclear { what: "$name has no elements" } }
+    fields.sort_by { a, b => if a.element == b.element { a.name.cmp(b.name) } else { a.element.cmp(b.element) } }
+    RawType { name: name.clone(), form: .Object, pattern: "", max_length: 0, fields }
+}
+
+priv fn form_name(form: rhesus.rules.Form) -> str {
+    match form {
+        .Object => "Object",
+        .Text => "Text",
+        .Number => "Number",
+        .Bool => "Bool",
+        .Resource => "Resource",
+    }
+}
+
+/// The text of the rule table for the two definition files.
+pub fn table(types_json: [u8], resources_json: [u8]) -> str fails { Unclear, std.json.Bad } {
+    let files: Vec<std.json.Value> = []
+    files.push(std.json.Value.parse_bytes(types_json)?)
+    files.push(std.json.Value.parse_bytes(resources_json)?)
+
+    let places: Map<str, Place> = Map.new()
+    let resources: Vec<str> = []
+    for file in 0..files.len() {
+        let .Some(entries) = files[file].get_view("entry") else { fail Unclear { what: "a file without entries" } }
+        for entry in 0..entries.len() {
+            let def = definition(files, Place { file, entry })?
+            if text_at(def, "resourceType") != "StructureDefinition" { continue }
+            let id = text_at(def, "id")
+            if text_at(def, "derivation") == "constraint" && id != "SimpleQuantity" { continue }
+            let concrete = if def.get_view("abstract") is .Some(a) { !(a.as_bool() ?? true) } else { false }
+            if text_at(def, "kind") == "resource" && concrete { resources.push(id.clone()) }
+            places.insert(id, Place { file, entry })
+        }
+    }
+    resources.sort()
+
+    // Start from the supported resources and follow every type they can reach.
+    let queue: Vec<str> = ["Element"]
+    for name in SUPPORTED { queue.push(name.clone()) }
+    let seen: Set<str> = Set.new()
+    let types: Vec<RawType> = []
+    while (try queue.pop()).ok() is .Some(name) {
+        if !seen.insert(name.clone()) { continue }
+        if name == "Resource" {
+            types.push(RawType { name: "Resource", form: .Resource, pattern: "", max_length: 0, fields: [] })
+            continue
+        }
+        let is_primitive = if places.lookup(name) is .Some(place) {
+            text_at(definition(files, place)?, "kind") == "primitive-type"
+        } else { false }
+        let made = if is_primitive { primitive(files, places, name)? } else { complex(files, places, name)? }
+        for f in made.fields { queue.push(f.type_name.clone()) }
+        types.push(move made)
+    }
+    types.sort_by { a, b => a.name.cmp(b.name) }
+    let index: Map<str, u64> = Map.new()
+    for i in 0..types.len() { index.insert(types[i].name.clone(), i) }
+
+    let type_rows = ""
+    let field_rows = ""
+    let total: u64 = 0
+    for t in types {
+        type_rows.push("    TypeRule { name: \"${t.name}\", form: .${form_name(t.form)}, pattern: r\"${t.pattern}\", max_length: ${t.max_length}, first: $total, count: ${t.fields.len()} },\n")
+        for f in t.fields {
+            let .Some(type_at) = index.lookup(f.type_name) else { fail Unclear { what: "no type ${f.type_name}" } }
+            field_rows.push("    Field { name: \"${f.name}\", element: \"${f.element}\", type_at: $type_at, required: ${f.required}, many: ${f.many}, plain: ${f.plain} },\n")
+        }
+        total += t.fields.len()
+    }
+    let out = """
+        /// Generated by `src/generate.blood` from HL7's FHIR R4 (4.0.1) definitions. Do not edit.
+        namespace rhesus.rules
+
+
+        """
+    out.push("/// The resources Rhesus can check.\npub const SUPPORTED: [str; ${SUPPORTED.len()}] = [\n")
+    for name in SUPPORTED { out.push("    \"$name\",\n") }
+    out.push("]\n\n/// Every R4 resource type.\npub const RESOURCES: [str; ${resources.len()}] = [\n")
+    for name in resources { out.push("    \"$name\",\n") }
+    out.push("]\n\n/// Sorted by name.\npub const TYPES: [TypeRule; ${types.len()}] = [\n")
+    out.push(type_rows)
+    out.push("]\n\n/// Grouped by type, then sorted by element and name.\npub const FIELDS: [Field; $total] = [\n")
+    out.push(field_rows)
+    out.push("]\n")
+    out
+}
+
+/// Reads the definitions from disk and returns the table's text.
+pub fn from_disk() -> str needs { std.sys.Fs } fails { Unclear, std.json.Bad, std.sys.IoError } {
+    let types = std.sys.Fs.read(TYPES_FILE)?
+    let resources = std.sys.Fs.read(RESOURCES_FILE)?
+    table(types, resources)?
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = from_disk()?
+        std.sys.write_text(TABLE_FILE, text)?
+        std.sys.Stdio.eprintln("wrote $TABLE_FILE")
+        0
+    } catch {
+        Unclear { what } => {
+            std.sys.Stdio.eprintln("generate: $what")
+            1
+        }
+        std.json.Bad { at, .. } => {
+            std.sys.Stdio.eprintln("generate: bad JSON at byte $at")
+            1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("generate: cannot read or write $path; run tools/fetch-definitions.sh first")
+            1
+        }
+    }
+}
