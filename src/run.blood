@@ -1,0 +1,43 @@
+/// The whole validator as one pure function, from bytes to output and exit code.
+namespace rhesus
+
+/// Kinds of check that Rhesus never does (VAL-02).
+const NEVER_CHECKED: str = "Not checked: terminology, profiles, invariants, reference targets, unique ids, absolute URLs, narrative XHTML\n"
+
+pub struct Outcome {
+    pub code: u8
+    /// For standard output: the verdict, or empty when there is none.
+    pub out: str
+    /// For standard error: one line, or empty.
+    pub err: str
+}
+
+pub fn refused(reason: str) -> Outcome { Outcome { code: 2, out: "", err: "rhesus: $reason\n" } }
+
+/// Turns a report into output. This is the only place that decides a verdict (INV-VAL-01).
+pub fn render(report: rhesus.check.Report) -> Outcome {
+    if report.unsupported is .Some(name) {
+        return refused("$name is not supported yet, so nothing was checked")
+    }
+    let valid = report.problems.is_empty()
+    let complete = report.skipped.is_empty()
+    let out = std.bytes.Bytes.new()
+    out.push_str(if !valid { "Rh-\n" } else if complete { "Rh+\n" } else { "Rh+ (partial)\n" })
+    for p in report.problems { out.push_str("${p.path}: ${p.message}\n") }
+    if report.more_problems > 0 { out.push_str("${report.more_problems} more problems were found\n") }
+    for s in report.skipped { out.push_str("Skipped: ${s.path}: ${s.message}\n") }
+    if report.more_skipped > 0 { out.push_str("Skipped: ${report.more_skipped} more parts\n") }
+    out.push_str(NEVER_CHECKED)
+    let code: u8 = if !valid { 1 } else if complete { 0 } else { 3 }
+    Outcome { code, out: out.to_str() ?? "", err: "" }
+}
+
+/// Checks one document.
+pub fn run(bytes: [u8]) -> Outcome {
+    try {
+        let value = rhesus.read.parse(bytes)?
+        render(rhesus.check.document(value))
+    } catch {
+        rhesus.read.Unreadable { reason } => refused(reason),
+    }
+}

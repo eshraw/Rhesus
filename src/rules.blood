@@ -1,0 +1,39 @@
+/// The shape of the rule table. `src/r4_table.blood` holds the table itself and is generated from
+/// HL7's R4 definitions by `src/generate.blood`.
+namespace rhesus.rules
+
+/// The JSON form of a type.
+@derive(Copy, Eq)
+pub enum Form {
+    Object
+    Text
+    Number
+    Bool
+    /// Any resource, as in `contained`.
+    Resource
+}
+
+/// One FHIR type. A nested element such as `Patient.contact` is a type of its own.
+pub struct TypeRule {
+    pub name: str
+    pub form: Form
+    /// HL7's regex for a primitive, or empty.
+    pub pattern: str
+    /// The most characters allowed, or 0 for no limit.
+    pub max_length: u64
+    /// Where this type's fields start in the field table, and how many there are.
+    pub first: u64
+    pub count: u64
+}
+
+/// One JSON field of a type. A choice element has a field for each of its types.
+pub struct Field {
+    pub name: str
+    /// The element's name in the definitions, such as `value[x]`.
+    pub element: str
+    pub type_at: u64
+    pub required: bool
+    pub many: bool
+    /// Ids and extension urls: plain values that cannot carry extensions.
+    pub plain: bool
+}

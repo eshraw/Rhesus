@@ -1,0 +1,290 @@
+/// One test for each scenario in the r4-validation spec, named by its requirement.
+namespace rhesus.tests
+
+test "VAL-01 valid patient" { expect_valid(patient(r#""birthDate":"1970-03-30""#)) }
+
+test "VAL-01 smallest valid patient" { expect_valid(r#"{"resourceType":"Patient"}"#) }
+
+test "VAL-01 several problems at once" {
+    expect_problems(patient(r#""active":"yes","foo":1"#), ["Patient.active", "Patient.foo"])
+}
+
+test "VAL-01 too many problems to list" {
+    let members: Vec<str> = []
+    for i in 0u64..1500 { members.push("\"f$i\":1") }
+    let got = rhesus.run(patient(std.text.join(members, ",")))
+    assert got.code == 1
+    assert got.out.lines().len() == 1003
+    assert got.out.contains("\n500 more problems were found\n")
+}
+
+test "VAL-02 checks that are never done" { expect_valid(patient(r#""gender":"banana""#)) }
+
+test "VAL-02 contained resource of an unsupported type" {
+    let got = rhesus.run(patient(r#""contained":[{"resourceType":"Organization","id":"o"}]"#))
+    assert got.code == 3
+    assert got.out.starts_with("Rh+ (partial)\nSkipped: Patient.contained[0]: Organization is not supported yet\nNot checked: ")
+}
+
+test "VAL-02 contained resource of a supported type" {
+    expect_problems(observation(r#""contained":[{"resourceType":"Patient","active":"yes"}]"#), ["Observation.contained[0].active"])
+}
+
+test "VAL-02 problems and skipped content together" {
+    let json = patient(r#""foo":1,"contained":[{"resourceType":"Organization"}]"#)
+    expect_problems(json, ["Patient.foo"])
+    assert rhesus.run(json).out.contains("\nSkipped: Patient.contained[0]: ")
+}
+
+test "VAL-03 unreadable input" {
+    expect_refused("empty input", "")
+    expect_refused("whitespace", " \n\t ")
+    expect_refused("cut off", r#"{"resourceType":"Pat"#)
+    expect_refused("comment", "// hi\n{\"resourceType\":\"Patient\"}")
+    expect_refused("trailing comma", r#"{"resourceType":"Patient",}"#)
+    expect_refused("two documents", r#"{"resourceType":"Patient"} {"resourceType":"Patient"}"#)
+    expect_refused("not UTF-8", b"{\"resourceType\":\"Patient\",\"id\":\"\xff\"}")
+    expect_refused("high surrogate alone", patient(r#""id":"\ud800""#))
+    expect_refused("low surrogate alone", patient(r#""id":"\uDC00""#))
+    expect_refused("high surrogate then text", patient(r#""id":"\ud800a""#))
+    expect_refused("surrogate in a name", patient(r#""\ud800":1"#))
+}
+
+test "VAL-03 surrogate pairs and escaped backslashes are fine" {
+    expect_valid(patient(r#""name":[{"text":"\ud83d\ude00"}]"#))
+    expect_valid(patient(r#""name":[{"text":"\\ud800"}]"#))
+}
+
+test "VAL-03 the error gives a line and column" {
+    let got = rhesus.run("{\n  \"resourceType\": \"Patient\",\n  oops\n}")
+    assert got.err.contains("line 3, column 3")
+}
+
+test "VAL-03 nesting limit" {
+    let open = std.bytes.Bytes.new()
+    for _ in 0u64..128 { open.push_byte('[') }
+    for _ in 0u64..128 { open.push_byte(']') }
+    expect_problems(open.to_str()?, ["(root)"])
+    let deeper = "[${open.to_str()?}]"
+    expect_refused("129 nested arrays", deeper)
+    assert rhesus.run(deeper).err.contains("128")
+}
+
+test "VAL-03 byte order mark" {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(b"\xef\xbb\xbf")
+    bytes.push_str(r#"{"resourceType":"Patient"}"#)
+    expect_valid(bytes.to_str()?)
+}
+
+test "VAL-04 resource type" {
+    for json in ["[]", "\"Patient\"", "null", "7"] { expect_problems(json, ["(root)"]) }
+    for json in [r#"{"id":"a"}"#, r#"{"resourceType":"Pateint"}"#, r#"{"resourceType":7}"#, r#"{"resourceType":null}"#] {
+        expect_problems(json, ["(root).resourceType"])
+    }
+    expect_refused("Bundle", r#"{"resourceType":"Bundle","type":"collection"}"#)
+    assert rhesus.run(r#"{"resourceType":"Bundle"}"#).err.contains("Bundle is not supported yet")
+}
+
+test "VAL-04 resource type is not first" { expect_valid(r#"{"active":true,"resourceType":"Patient"}"#) }
+
+test "VAL-05 unknown fields" {
+    expect_problems(patient(r#""nickname":"Al""#), ["Patient.nickname"])
+    expect_problems(patient(r#""BirthDate":"1970-03-30""#), ["Patient.BirthDate"])
+    expect_problems(patient(r#""name":[{"first":"Al"}]"#), ["Patient.name[0].first"])
+    expect_problems(patient(r#""fhir_comments":["x"]"#), ["Patient.fhir_comments"])
+}
+
+test "VAL-05 duplicate keys" {
+    expect_problems(patient(r#""active":true,"active":false"#), ["Patient.active"])
+    expect_problems(patient(r#""active":true,"\u0061ctive":true"#), ["Patient.active"])
+    expect_problems(patient(r#""active":true,"active":"no""#), ["Patient.active", "Patient.active"])
+    expect_problems(r#"{"resourceType":"Observation","resourceType":"Patient"}"#, ["(root).resourceType"])
+}
+
+test "VAL-05 duplicate keys in a large object" {
+    let members: Vec<str> = []
+    for i in 0u64..40 { members.push("\"f$i\":1") }
+    members.push(r#""active":true,"active":true"#)
+    let found = paths(patient(std.text.join(members, ",")))
+    assert found.len() == 41
+    assert found[40] == "Patient.active"
+}
+
+test "VAL-06 missing required elements" {
+    expect_problems(r#"{"resourceType":"Observation"}"#, ["Observation.code", "Observation.status"])
+    expect_problems(patient(r#""communication":[{"preferred":true}]"#), ["Patient.communication[0].language"])
+}
+
+test "VAL-06 required element with only an extension" {
+    expect_valid(r#"{"resourceType":"Observation","code":{"text":"x"},"_status":{"extension":[{"url":"http://hl7.org/fhir/StructureDefinition/data-absent-reason","valueCode":"unknown"}]}}"#)
+}
+
+test "VAL-06 array or single value" {
+    expect_problems(patient(r#""name":{"family":"Chalmers"}"#), ["Patient.name"])
+    expect_problems(patient(r#""birthDate":["1970-03-30"]"#), ["Patient.birthDate"])
+}
+
+test "VAL-06 element that a data type rules out" {
+    expect_problems(observation(r#""referenceRange":[{"low":{"value":1,"comparator":"<"}}]"#), ["Observation.referenceRange[0].low.comparator"])
+    expect_valid(observation(r#""valueQuantity":{"value":1,"comparator":"<"}"#))
+}
+
+test "VAL-07 empty content" {
+    expect_problems(patient(r#""name":[]"#), ["Patient.name"])
+    expect_problems(patient(r#""name":[{}]"#), ["Patient.name[0]"])
+    expect_problems(patient(r#""name":[null]"#), ["Patient.name[0]"])
+    expect_problems(patient(r#""maritalStatus":{}"#), ["Patient.maritalStatus"])
+    expect_problems(patient(r#""birthDate":null"#), ["Patient.birthDate"])
+    expect_problems(patient(r#""name":[{"family":""}]"#), ["Patient.name[0].family"])
+}
+
+test "VAL-07 empty required object is reported once" {
+    expect_problems(r#"{"resourceType":"Observation","status":"final","code":{}}"#, ["Observation.code"])
+    expect_problems(patient(r#""communication":[{}]"#), ["Patient.communication[0]"])
+}
+
+test "VAL-07 only spaces" { expect_valid(patient(r#""name":[{"text":" "}]"#)) }
+
+test "VAL-08 valid primitive extensions" {
+    expect_valid(patient(r#""birthDate":"1970-03-30","_birthDate":{"id":"a1"}"#))
+    expect_valid(patient(r#""_birthDate":{"extension":[{"url":"http://example.org/e","valueString":"Easter 1970"}]}"#))
+    expect_valid(patient(r#""name":[{"given":["Al",null],"_given":[null,{"id":"a2"}]}]"#))
+    expect_valid(patient(r#""name":[{"_given":[{"id":"a3"}]}]"#))
+}
+
+test "VAL-08 invalid primitive extensions" {
+    expect_problems(patient(r#""_birthDate":{}"#), ["Patient._birthDate"])
+    expect_problems(patient(r#""_birthDate":"x""#), ["Patient._birthDate"])
+    expect_problems(patient(r#""_birthDate":null"#), ["Patient._birthDate"])
+    expect_problems(patient(r#""_birthDate":{"value":"1970"}"#), ["Patient._birthDate.value"])
+    expect_problems(patient(r#""_birthDate":{"extension":[{"valueString":"x"}]}"#), ["Patient._birthDate.extension[0].url"])
+    expect_problems(patient(r#""_maritalStatus":{"id":"a"}"#), ["Patient._maritalStatus"])
+    expect_problems(patient(r#""_id":{"id":"a"}"#), ["Patient._id"])
+    expect_problems(patient(r#""name":[{"given":["Al"],"_given":{"id":"a"}}]"#), ["Patient.name[0]._given"])
+    expect_problems(patient(r#""name":[{"given":["Al","Bo"],"_given":[{"id":"a"}]}]"#), ["Patient.name[0]._given"])
+    expect_problems(patient(r#""name":[{"given":["Al",null],"_given":[{"id":"a"},null]}]"#), ["Patient.name[0].given[1]"])
+    expect_problems(patient(r#""name":[{"given":[null]}]"#), ["Patient.name[0].given[0]"])
+    expect_problems(patient(r#""name":[{"_given":[null]}]"#), ["Patient.name[0]._given[0]"])
+    expect_problems(patient(r#""name":[{"_given":[]}]"#), ["Patient.name[0]._given"])
+}
+
+test "VAL-09 dates" {
+    for date in ["1970", "1970-03", "2024-02-29", "2000-02-29"] { expect_valid(patient("\"birthDate\":\"$date\"")) }
+    for date in ["2023-02-29", "1900-02-29", "2023-04-31", "1970-13", "1970-3-30", "0000", "1970-03-30T10:00:00Z", " 1970-03-30", "1970-03-30\\n"] {
+        expect_problems(patient("\"birthDate\":\"$date\""), ["Patient.birthDate"])
+    }
+    expect_problems(patient(r#""birthDate":1970"#), ["Patient.birthDate"])
+}
+
+test "VAL-09 date and time" {
+    for time in ["2015-02-07T13:28:17.239+02:00", "2016-12-31T23:59:60Z", "2015-02"] {
+        expect_valid(observation("\"effectiveDateTime\":\"$time\""))
+    }
+    for time in ["2015-02-07T13:28:17", "2015-02-07T13:28Z", "2015-02-07T24:00:00Z", "2015-02-30T13:28:17Z"] {
+        expect_problems(observation("\"effectiveDateTime\":\"$time\""), ["Observation.effectiveDateTime"])
+    }
+}
+
+test "VAL-09 numbers" {
+    for n in ["0.010", "1.0E-24", "3.14159265358979323846264338327950288", "-0", "1e400"] {
+        expect_valid(observation("\"valueQuantity\":{\"value\":$n}"))
+    }
+    expect_problems(observation(r#""valueQuantity":{"value":"0.010"}"#), ["Observation.valueQuantity.value"])
+    for n in ["2147483647", "-2147483648", "0"] { expect_valid(patient("\"multipleBirthInteger\":$n")) }
+    for n in ["2147483648", "-2147483649", "2.0", "1e2", "99999999999999999999999999"] {
+        expect_problems(patient("\"multipleBirthInteger\":$n"), ["Patient.multipleBirthInteger"])
+    }
+    expect_problems(patient(r#""photo":[{"size":9223372036854775808}]"#), ["Patient.photo[0].size"])
+    expect_problems(patient(r#""photo":[{"size":-1}]"#), ["Patient.photo[0].size"])
+    expect_problems(patient(r#""telecom":[{"rank":0}]"#), ["Patient.telecom[0].rank"])
+}
+
+test "VAL-09 numbers are never rounded" {
+    // As 64-bit floating point numbers these two are equal.
+    expect_valid(patient(r#""multipleBirthInteger":2147483647"#))
+    expect_problems(patient(r#""multipleBirthInteger":2147483647.0000000000000000001"#), ["Patient.multipleBirthInteger"])
+}
+
+test "VAL-09 other primitives" {
+    expect_problems(patient(r#""active":"true""#), ["Patient.active"])
+    expect_problems(patient(r#""gender":" male""#), ["Patient.gender"])
+    expect_problems(patient(r#""implicitRules":"http://example.org/a b""#), ["Patient.implicitRules"])
+    expect_valid(patient(r#""photo":[{"data":"SGVsbG8="}]"#))
+    expect_valid(patient(r#""photo":[{"data":"SGVs\nbG8="}]"#))
+    for data in ["SGVsbG8", "SGVs=G8=", "====", "SGV-"] {
+        expect_problems(patient("\"photo\":[{\"data\":\"$data\"}]"), ["Patient.photo[0].data"])
+    }
+}
+
+test "VAL-09 string length limit" {
+    let long = std.bytes.Bytes.new()
+    for _ in 0u64..1_048_576 { long.push_byte('a') }
+    let text = long.to_str()?
+    assert verdict(patient("\"name\":[{\"text\":\"$text\"}]")) == "Rh+"
+    assert paths(patient("\"name\":[{\"text\":\"${text}a\"}]"))[0] == "Patient.name[0].text"
+}
+
+test "VAL-10 resource ids" {
+    expect_valid(patient(r#""id":"pat-1.a""#))
+    for id in ["bad-id_1", "bad-id 1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+        expect_problems(patient("\"id\":\"$id\""), ["Patient.id"])
+    }
+    expect_valid(patient(r#""name":[{"id":"any_text","family":"Chalmers"}]"#))
+}
+
+test "VAL-10 whitespace in codes" {
+    expect_valid(patient(r#""gender":"a b""#))
+    expect_problems(patient(r#""gender":"a\tb""#), ["Patient.gender"])
+    expect_problems(patient(r#""gender":"a\nb""#), ["Patient.gender"])
+    expect_problems(patient(r#""gender":"a  b""#), ["Patient.gender"])
+}
+
+test "VAL-10 control characters" {
+    expect_valid(observation(r#""valueString":"page 1\fpage 2""#))
+    expect_problems(observation(r#""note":[{"text":"page 1\fpage 2"}]"#), ["Observation.note[0].text"])
+    expect_valid(observation(r#""note":[{"text":"line 1\r\n\tline 2"}]"#))
+}
+
+test "VAL-11 choice of value" {
+    expect_valid(observation(r#""valueString":"positive""#))
+    expect_valid(observation(r#""valueQuantity":{"value":6.3,"unit":"mmol/l"}"#))
+    expect_valid(observation(r#""valueString":"positive","_valueString":{"id":"v1"}"#))
+    expect_problems(observation(r#""valueString":"positive","valueInteger":1"#), ["Observation.valueInteger"])
+    expect_problems(observation(r#""valueString":"positive","_valueInteger":{"id":"a"}"#), ["Observation._valueInteger"])
+    expect_problems(observation(r#""value":"positive""#), ["Observation.value"])
+    assert rhesus.run(observation(r#""value":"positive""#)).out.contains("valueString")
+    expect_problems(observation(r#""valueDecimal":6.3"#), ["Observation.valueDecimal"])
+    expect_problems(observation(r#""valueQuantity":"6.3 mmol/l""#), ["Observation.valueQuantity"])
+}
+
+test "VAL-12 nesting" {
+    expect_problems(
+        r#"{"resourceType":"Observation","status":"final","code":{"coding":[{"system":"http://loinc.org","code":"15074-8","userSelected":"no"}]}}"#,
+        ["Observation.code.coding[0].userSelected"],
+    )
+    expect_problems(
+        observation(r#""component":[{"code":{"text":"x"},"referenceRange":[{"lowest":{}}]}]"#),
+        ["Observation.component[0].referenceRange[0].lowest"],
+    )
+    expect_problems(
+        patient(r#""extension":[{"url":"http://example.org/a","extension":[{"valueCode":"x"}]}]"#),
+        ["Patient.extension[0].extension[0].url"],
+    )
+}
+
+test "VAL-13 unusual field name" {
+    expect_problems(patient(r#""a.b\n":1"#), [r#"Patient["a.b\n"]"#])
+    let got = rhesus.run(patient(r#""\u001b[31m\u202e":1"#))
+    assert !got.out.contains("\u{1b}") && !got.out.contains("\u{202e}")
+}
+
+test "VAL-13 order of problems" {
+    expect_problems(r#"{"resourceType":"Observation","foo":1}"#, ["Observation.foo", "Observation.code", "Observation.status"])
+}
+
+test "VAL-14 messages do not repeat values" {
+    let got = rhesus.run(patient(r#""birthDate":"30 March 1970""#))
+    assert got.out.contains("Patient.birthDate: ") && got.out.contains("YYYY-MM-DD")
+    assert !got.out.contains("30 March")
+}

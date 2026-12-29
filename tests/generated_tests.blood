@@ -1,0 +1,108 @@
+/// Random documents for the property tests, built from the rule table so that most of each
+/// document is plausible and any part of it can be wrong.
+namespace rhesus.tests
+
+priv const JUNK: [str; 14] = [
+    "null", "true", "0", "-1", "1.50", "1e400", "\"\"", "\" \"", "\"x\"", "[]", "{}", "[null]", "[[1]]", "{\"a\":{}}",
+]
+
+priv const NAMES: [str; 8] = ["foo", "_foo", "_", "", "a.b", "resourceType", "value", "\\u0061ctive"]
+
+priv const KINDS: [str; 6] = ["Patient", "Observation", "Organization", "Bundle", "Pateint", ""]
+
+priv fn sample(name: str) -> str {
+    match name {
+        "boolean" => "true",
+        "integer" | "unsignedInt" | "positiveInt" => "7",
+        "decimal" => "1.50",
+        "date" => "\"1970-03-30\"",
+        "dateTime" | "instant" => "\"2015-02-07T13:28:17Z\"",
+        "time" => "\"10:00:00\"",
+        "base64Binary" => "\"SGVsbG8=\"",
+        "oid" => "\"urn:oid:1.2.3\"",
+        "uuid" => "\"urn:uuid:c757873d-ec9a-4326-a141-556f43239520\"",
+        _ => "\"abc\"",
+    }
+}
+
+priv fn random_value(mut t: std.Tape, type_at: u64, depth: u64) -> str {
+    if t.pick(12) == 0 { return JUNK[t.pick(JUNK.len())].clone() }
+    let rule = rhesus.rules.TYPES[type_at]
+    match rule.form {
+        .Resource => random_resource(mut t, depth + 1),
+        .Object => random_object(mut t, type_at, depth + 1, ""),
+        _ => sample(rule.name),
+    }
+}
+
+priv fn random_object(mut t: std.Tape, type_at: u64, depth: u64, start: str) -> str {
+    let rule = rhesus.rules.TYPES[type_at]
+    let members: Vec<str> = []
+    if !start.is_empty() { members.push(start.clone()) }
+    let count = if depth > 5 { 1 } else { 1 + t.pick(4) }
+    for i in 0..rule.count {
+        if rhesus.rules.FIELDS[rule.first + i].required && t.pick(8) != 0 {
+            members.push(random_member(mut t, rule.first + i, depth))
+        }
+    }
+    for _ in 0..count {
+        if t.pick(15) == 0 {
+            members.push("\"${NAMES[t.pick(NAMES.len())]}\":${JUNK[t.pick(JUNK.len())]}")
+        } else {
+            members.push(random_member(mut t, rule.first + t.pick(rule.count), depth))
+        }
+    }
+    "{${std.text.join(members, ",")}}"
+}
+
+priv fn random_member(mut t: std.Tape, field_at: u64, depth: u64) -> str {
+    let field = rhesus.rules.FIELDS[field_at]
+    if t.pick(10) == 0 {
+        let extra = if t.pick(3) == 0 { JUNK[t.pick(JUNK.len())].clone() } else { "{\"id\":\"a\"}" }
+        return if field.many { "\"_${field.name}\":[$extra]" } else { "\"_${field.name}\":$extra" }
+    }
+    let one = if depth > 5 { sample(rhesus.rules.TYPES[field.type_at].name) } else { random_value(mut t, field.type_at, depth) }
+    let array = if t.pick(20) == 0 { !field.many } else { field.many }
+    if array { "\"${field.name}\":[$one]" } else { "\"${field.name}\":$one" }
+}
+
+/// A Patient, an Observation, or now and then something else.
+pub fn random_resource(mut t: std.Tape, depth: u64) -> str {
+    if t.pick(6) == 0 {
+        // A sound resource around contained ones, so that partial results are common enough.
+        let inner: Vec<str> = []
+        for _ in 0..1 + t.pick(3) {
+            inner.push(if depth < 3 && t.bool() { random_resource(mut t, depth + 1) } else {
+                "{\"resourceType\":\"${rhesus.rules.RESOURCES[t.pick(rhesus.rules.RESOURCES.len())]}\"}"
+            })
+        }
+        return "{\"resourceType\":\"Patient\",\"contained\":[${std.text.join(inner, ",")}]}"
+    }
+    let kind = KINDS[if t.pick(4) == 0 { t.pick(KINDS.len()) } else { t.pick(2) }]
+    let start = "\"resourceType\":\"$kind\""
+    for i in 0..rhesus.rules.TYPES.len() {
+        if rhesus.rules.TYPES[i].name == kind && rhesus.rules.TYPES[i].count > 0 {
+            return random_object(mut t, i, depth, start)
+        }
+    }
+    "{$start}"
+}
+
+/// The bytes of a random resource with a few of them changed, removed or repeated.
+pub fn damaged(mut t: std.Tape) -> std.bytes.Bytes {
+    let text = random_resource(mut t, 0)
+    let from: Vec<u8> = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    for b in from {
+        match t.pick(60) {
+            0 => out.push_byte(t.pick(256).to_u8()),
+            1 => {}
+            2 => {
+                out.push_byte(b)
+                out.push_byte(b)
+            }
+            _ => out.push_byte(b),
+        }
+    }
+    out
+}

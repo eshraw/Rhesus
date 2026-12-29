@@ -1,0 +1,44 @@
+/// Tests that the rule table is what HL7's definitions say. They need the definitions on disk:
+/// run `tools/fetch-definitions.sh` first.
+namespace rhesus.tests
+
+priv const TYPES_SHA256: str = "13d3b9c75a23dd575b6c9cffa9fb5efce3871a4cc9bd8c92671ce1a50c19c064"
+priv const RESOURCES_SHA256: str = "d062516a420265da6d248e1d2b5d2a4aa9709c3c637807fe48e278054dffa114"
+
+priv fn hex(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        out.push_byte(digits.byte((b >> 4).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+test "INV-VAL-05 rules match the pinned HL7 definitions" {
+    provide { std.sys.Host } {
+        let types = std.sys.Fs.read("definitions/profiles-types.json")?
+        let resources = std.sys.Fs.read("definitions/profiles-resources.json")?
+        assert hex(std.crypto.sha256(types)) == TYPES_SHA256
+        assert hex(std.crypto.sha256(resources)) == RESOURCES_SHA256
+        assert rhesus.generate.table(types, resources)? == std.sys.Fs.read_text("src/r4_table.blood")?
+    }
+}
+
+test "INV-VAL-05 no check names a resource" {
+    provide { std.sys.Host } {
+        for file in ["check", "formats", "read", "run", "main"] {
+            let source = std.sys.Fs.read_text("src/$file.blood")?
+            for name in rhesus.rules.SUPPORTED { assert !source.contains(name) }
+        }
+    }
+}
+
+test "INV-VAL-05 every HL7 pattern compiles" {
+    let compiled: u64 = 0
+    for rule in rhesus.rules.TYPES {
+        // An empty pattern, for a type without one, compiles too.
+        if (try regex.Matcher.compile(rule.pattern, .{ unicode: false })).is_ok() { compiled += 1 }
+    }
+    assert compiled == rhesus.rules.TYPES.len()
+}
