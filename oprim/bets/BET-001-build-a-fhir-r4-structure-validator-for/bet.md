@@ -3,6 +3,16 @@ status: decided
 lane: now
 rank: 10
 blocked_by: []
+outcomes:
+  - id: in_scope_verdicts_explained_pct
+    name: "In-scope verdicts explained (%)"
+    baseline: 0
+    target: 100
+    timeframe: "by 2027-01-12"
+    launch_date: null
+    source:
+      type: manual
+    segment: null
 ---
 # Decision: BET-001 Build a FHIR R4 structure validator for Patient and Observation
 
@@ -34,5 +44,5 @@ blocked_by: []
 - Kill the bet if, on 2027-01-12, in-scope agreement with HL7's Java validator is below 90%, or any false "Rh+" is still unfixed. A false "Rh+" is a file Rhesus passes that has an in-scope problem according to the FHIR R4 spec.
 
 ## Links
-- PDRs: <PDR-IDs>
-- OpenSpec change: <path once promoted>
+- PDRs: None
+- Spec (delta): oprim/bets/BET-001-build-a-fhir-r4-structure-validator-for/specs/r4-validation/spec.md
