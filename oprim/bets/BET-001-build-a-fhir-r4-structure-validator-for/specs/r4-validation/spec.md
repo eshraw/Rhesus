@@ -15,7 +15,7 @@ Plain `Rh+` means that every part of the document was checked for structure. Ski
 ### Rule: INV-VAL-02 No input makes Rhesus crash or end without a readable result
 - enforced-by: tests/invariants_tests.blood "INV-VAL-02 random and broken input never crashes"
 - source: BET-001
-Any bytes produce either a verdict (exit 0 or 1) or a one-line error (exit 2). A Blood trap, a stack overflow or any other exit code breaks this rule.
+Any bytes produce either a verdict (exit 0, 1 or 3) or a one-line error (exit 2). A Blood trap, a stack overflow or any other exit code breaks this rule.
 
 ### Rule: INV-VAL-03 Every problem names the path of the element it is about
 - enforced-by: tests/invariants_tests.blood "INV-VAL-03 every problem path resolves in the input"
@@ -38,7 +38,7 @@ No check is written by hand for a named resource. Any departure from the definit
 | Result | First line | Exit code |
 |---|---|---|
 | Valid, everything checked | `Rh+` | 0 |
-| Valid, but part of the document was skipped | `Rh+ (partial)` | 0 |
+| No problem found, but part of the document was skipped | `Rh+ (partial)` | 3 |
 | At least one problem | `Rh-` | 1 |
 | Input could not be read or is not supported | no verdict, only an error | 2 |
 
@@ -62,7 +62,7 @@ No check is written by hand for a named resource. Any departure from the definit
 - **THEN** a usage line is written to standard error and the exit code is 2
 
 ### Requirement: VAL-02 Every verdict SHALL say what was not checked
-The last line of every verdict lists the checks Rhesus never does: terminology, profiles, invariants, reference targets and narrative XHTML. These alone do not make a result partial. A contained resource of a type Rhesus does not support is skipped, named by its path, and does.
+The last line of every verdict lists the checks Rhesus never does: terminology, profiles, invariants, reference targets and narrative XHTML. These alone do not make a result partial. A contained resource of a type Rhesus does not support is skipped and does. Each skipped part is listed on its own line with its path and the reason, so that the reader can decide whether the result is good enough. When there are also problems, the exit code is 1.
 
 #### Scenario: Checks that are never done
 - **WHEN** a Patient with `"gender":"banana"` is checked
@@ -72,8 +72,8 @@ The last line of every verdict lists the checks Rhesus never does: terminology, 
 #### Scenario: Contained resource of an unsupported type
 - **GIVEN** a valid Patient whose `contained[0]` is an Organization
 - **WHEN** it is checked
-- **THEN** the first line is `Rh+ (partial)`
-- **AND** the output names `Patient.contained[0]` and `Organization` as not checked
+- **THEN** the first line is `Rh+ (partial)` and the exit code is 3
+- **AND** the output names `Patient.contained[0]` as not checked, and says that `Organization` is not supported yet
 
 #### Scenario: Contained resource of a supported type
 - **GIVEN** an Observation whose `contained[0]` is a Patient with `"active":"yes"`
@@ -83,7 +83,7 @@ The last line of every verdict lists the checks Rhesus never does: terminology, 
 #### Scenario: Problems and skipped content together
 - **GIVEN** a Patient with an unknown field and a contained Organization
 - **WHEN** it is checked
-- **THEN** the verdict is `Rh-` and the skipped resource is still named
+- **THEN** the verdict is `Rh-`, the exit code is 1 and the skipped resource is still named
 
 ### Requirement: VAL-03 Input that is not readable JSON SHALL be refused with a reason
 JSON follows RFC 8259 strictly. The error gives the line and column where reading stopped. A UTF-8 byte order mark at the start is ignored. The limits are 128 levels of nesting and 64 MiB; anything beyond them is refused, never partly checked.
