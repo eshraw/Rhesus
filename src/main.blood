@@ -1,0 +1,36 @@
+/// `rhesus FILE`: checks one file and exits with 0, 1, 2 or 3 (VAL-01).
+namespace rhesus
+
+/// `text` as a quoted JSON string, so that a file name cannot break the one-line error.
+priv fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, text, .{ escape_del: true })
+    out.to_str() ?? "?"
+}
+
+priv fn check_file(path: str) -> Outcome needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded(path, rhesus.read.MAX_BYTES)?
+        run(bytes)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = if kind is .Invalid { "not a regular file, or larger than 64 MiB" } else { kind.message() }
+            refused("cannot read ${quoted(path)}: $why")
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let outcome = if args.len() == 1 { check_file(args[0]) } else { refused("usage: rhesus FILE") }
+    if !outcome.err.is_empty() { std.sys.Stdio.eprintln(outcome.err.trim()) }
+    try {
+        std.sys.Stdio.write_out(outcome.out)?
+        outcome.code
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("rhesus: cannot write the result")
+            2
+        }
+    }
+}

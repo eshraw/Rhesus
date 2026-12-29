@@ -56,12 +56,12 @@ priv fn last_part(s: str, separator: u8) -> str {
 }
 
 priv fn capitalised(s: str) -> str {
-    let out: str = ""
-    for i in 0..s.len() {
-        let c: u8 = s.byte(i)
-        out.push_byte(if i == 0 && c >= 'a' && c <= 'z' { c - 32 } else { c })
-    }
-    out
+    let c: u8 = if s.is_empty() { 0 } else { s.byte(0) }
+    if c < 'a' || c > 'z' { return s.clone() }
+    let first = ""
+    first.push_byte(c - 32)
+    let rest: view str = s[1..]
+    "$first$rest"
 }
 
 priv fn definition(files: Vec<std.json.Value>, place: Place) -> view std.json.Value from { files } fails { Unclear } {

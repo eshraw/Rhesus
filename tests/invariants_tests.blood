@@ -1,0 +1,170 @@
+/// Property tests for the invariants in the r4-validation spec.
+namespace rhesus.tests
+
+/// Whether a document holds a contained resource that Rhesus has no rules for. Written without
+/// using the validator, so that the two can disagree.
+priv fn has_unchecked(v: std.json.Value) -> bool {
+    match v {
+        .List { items } => {
+            for item in items.view_of() { if has_unchecked(item) { return true } }
+            false
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "contained" {
+                    for k in 0..values[i].len() {
+                        if values[i].at_view(k) is .Some(inner) {
+                            let kind = if inner.get_view("resourceType") is .Some(r) { r.as_str() ?? "" } else { "" }
+                            if kind != "Patient" && kind != "Observation" { return true }
+                        }
+                    }
+                }
+                if has_unchecked(values[i]) { return true }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+priv fn honest(json: str) -> bool {
+    let got = rhesus.run(json)
+    if got.code == 2 { return got.out.is_empty() }
+    if !got.out.contains("\nNot checked: terminology, profiles, invariants, reference targets, narrative XHTML\n") { return false }
+    let full = got.out.starts_with("Rh+\n")
+    if full != (got.code == 0) { return false }
+    if got.out.starts_with("Rh+ (partial)\n") != (got.code == 3) { return false }
+    if (got.code == 3) && !got.out.contains("\nSkipped: ") { return false }
+    let value = std.json.Value.parse(json) ?? std.json.Value.Null
+    !(full && has_unchecked(value))
+}
+
+test "INV-VAL-01 unchecked parts are always reported" {
+    verify.property(seed: 101, trials: 3000) { mut t => honest(random_resource(mut t, 0)) }
+}
+
+test "INV-VAL-01 unchecked parts are always reported: contained resources" {
+    // Valid documents, where only the contained resource can change the verdict.
+    verify.property(seed: 102, trials: 500) { mut t =>
+        let kind = rhesus.rules.RESOURCES[t.pick(rhesus.rules.RESOURCES.len())]
+        let members = if kind == "Observation" { ",\"status\":\"final\",\"code\":{\"text\":\"x\"}" } else { "" }
+        let inner = "{\"resourceType\":\"$kind\"$members}"
+        let json = if t.bool() { patient("\"contained\":[$inner]") } else {
+            patient("\"contained\":[{\"resourceType\":\"Patient\",\"contained\":[$inner]}]")
+        }
+        let supported = kind == "Patient" || kind == "Observation"
+        rhesus.run(json).code == (if supported { 0u8 } else { 3u8 })
+    }
+}
+
+/// A result anyone can read: a verdict with a known exit code, or a single error line.
+priv fn readable(bytes: [u8]) -> bool {
+    let got = rhesus.run(bytes)
+    match got.code {
+        0 | 1 | 3 => got.out.starts_with("Rh") && got.out.ends_with("\n") && got.err.is_empty(),
+        2 => got.out.is_empty() && got.err.starts_with("rhesus: ") && got.err.len() > 10 && got.err.lines().len() == 1,
+        _ => false,
+    }
+}
+
+test "INV-VAL-02 random and broken input never crashes" {
+    verify.property(seed: 201, trials: 3000) { mut t =>
+        let bytes = t.bytes(200)
+        readable(bytes)
+    }
+}
+
+test "INV-VAL-02 random and broken input never crashes: random resources" {
+    verify.property(seed: 202, trials: 3000) { mut t => readable(random_resource(mut t, 0)) }
+}
+
+test "INV-VAL-02 random and broken input never crashes: damaged resources" {
+    verify.property(seed: 203, trials: 3000) { mut t =>
+        let bytes = damaged(mut t)
+        readable(bytes)
+    }
+}
+
+test "INV-VAL-02 random and broken input never crashes: cut-off resources" {
+    verify.property(seed: 204, trials: 1000) { mut t =>
+        let text = random_resource(mut t, 0)
+        let bytes: Vec<u8> = std.bytes.of_str(text)
+        readable(bytes.view_of()[..t.pick(bytes.len() + 1)])
+    }
+}
+
+/// Follows a printed path through the document. With duplicate names, any of them will do.
+priv fn resolves(v: std.json.Value, path: str, missing: bool) -> bool {
+    if path.is_empty() { return !missing }
+    if path.starts_with("[") && !path.starts_with("[\"") {
+        let end = path.find("]") ?? 0
+        let digits: view str = path[1..end]
+        let rest: view str = path[end + 1..]
+        let i = std.num.parse_u64(digits) ?? std.u64.MAX
+        if v.at_view(i) is .Some(item) { return resolves(item, rest, missing) }
+        return false
+    }
+    let name = ""
+    let after: u64 = 0
+    if path.starts_with(".") {
+        after = 1
+        while after < path.len() && path.byte(after) != '.' && path.byte(after) != '[' { after += 1 }
+        let part: view str = path[1..after]
+        name = part.to_owned()
+    } else {
+        after = (path.find("\"]") ?? 0) + 2
+        let part: view str = path[1..after - 1]
+        name = std.json.decode<str>(part) ?? "?"
+    }
+    let tail: view str = path[after..]
+    let .Object { keys, values } = v else { return false }
+    let there = false
+    for i in 0..keys.len() {
+        if keys[i] != name { continue }
+        there = true
+        if resolves(values[i], tail, missing) { return true }
+    }
+    missing && !there && tail.is_empty()
+}
+
+priv fn every_path_resolves(json: str) -> bool {
+    let value = std.json.Value.parse(json) ?? std.json.Value.Null
+    let lines = rhesus.run(json).out.lines()
+    if !lines.is_empty() && lines[0] == "Rh-" && lines.len() < 3 { return false }
+    for line in lines {
+        if line.starts_with("Rh") || line.starts_with("Not checked: ") { continue }
+        let skipped = line.starts_with("Skipped: ")
+        let from: u64 = if skipped { 9 } else { 0 }
+        let end = line.find_from(": ", from) ?? 0
+        if end == 0 { return false }
+        let start = from
+        while start < end && line.byte(start) != '.' && line.byte(start) != '[' { start += 1 }
+        let path: view str = line[start..end]
+        if !resolves(value, path, line.ends_with(": required, but missing")) { return false }
+    }
+    true
+}
+
+test "INV-VAL-03 every problem path resolves in the input" {
+    verify.property(seed: 301, trials: 4000) { mut t => every_path_resolves(random_resource(mut t, 0)) }
+}
+
+test "INV-VAL-04 repeated runs are byte-identical" {
+    verify.property(seed: 401, trials: 2000) { mut t =>
+        let bytes = damaged(mut t)
+        let first = rhesus.run(bytes)
+        let second = rhesus.run(bytes)
+        first.code == second.code && first.out == second.out && first.err == second.err
+    }
+}
+
+/// Guards the property tests themselves: random documents must reach every kind of result.
+test "random documents cover every verdict" {
+    let seen: Vec<u64> = [0, 0, 0, 0]
+    for seed in 0u64..2000 {
+        let t = std.tape.fresh(seed)
+        let code = rhesus.run(random_resource(mut t, 0)).code
+        seen[code.to_u64()] += 1
+    }
+    for n in seen { assert n >= 5 }
+}

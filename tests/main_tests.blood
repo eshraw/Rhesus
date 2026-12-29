@@ -1,0 +1,11 @@
+/// The command, with its files, arguments and output held in memory.
+namespace rhesus.tests
+
+test "VAL-01 the command prints the verdict and returns the exit code" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.write_text("patient.json", r#"{"resourceType":"Patient"}"#)?
+        std.sys.Env.TestControl.push_arg("patient.json")
+        assert rhesus.main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.starts_with("Rh+\n")
+    }
+}
