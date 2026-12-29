@@ -1,0 +1,50 @@
+/// Helpers for the scenario tests.
+namespace rhesus.tests
+
+/// A Patient with extra JSON members.
+pub fn patient(members: str) -> str { "{\"resourceType\":\"Patient\",$members}" }
+
+/// A valid Observation with extra JSON members.
+pub fn observation(members: str) -> str {
+    "{\"resourceType\":\"Observation\",\"status\":\"final\",\"code\":{\"text\":\"x\"},$members}"
+}
+
+/// The first line of the output, or the exit code when there is no verdict.
+pub fn verdict(json: str) -> str {
+    let got = rhesus.run(json)
+    if got.out.is_empty() { return "exit ${got.code}" }
+    got.out.lines()[0].clone()
+}
+
+pub fn expect_valid(json: str) needs { std.test.Asserts } {
+    let got = rhesus.run(json)
+    std.test.assert_eq("output for $json", got.out, "Rh+\nNot checked: terminology, profiles, invariants, reference targets, narrative XHTML\n")
+    std.test.assert_eq("exit code for $json", got.code, 0u8)
+}
+
+/// The paths of the problems, in order.
+pub fn paths(json: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in rhesus.run(json).out.lines() {
+        if line.starts_with("Rh") || line.starts_with("Not checked:") || line.starts_with("Skipped:") { continue }
+        let end = line.find(": ") ?? line.len()
+        let path: view str = line[..end]
+        found.push(path.to_owned())
+    }
+    found
+}
+
+/// Exactly these problems, in this order, and exit code 1.
+pub fn expect_problems(json: str, want: Vec<str>) needs { std.test.Asserts } {
+    std.test.assert_eq("problems for $json", std.text.join(paths(json), " | "), std.text.join(want, " | "))
+    std.test.assert_eq("verdict for $json", verdict(json), "Rh-")
+    std.test.assert_eq("exit code for $json", rhesus.run(json).code, 1u8)
+}
+
+/// No verdict, one line on standard error, exit code 2.
+pub fn expect_refused(label: str, bytes: [u8]) needs { std.test.Asserts } {
+    let got = rhesus.run(bytes)
+    std.test.assert_eq("exit code for $label", got.code, 2u8)
+    std.test.assert_eq("output for $label", got.out, "")
+    std.test.assert_eq("error lines for $label", got.err.lines().len(), 1u64)
+}

@@ -1,0 +1,124 @@
+/// Primitive formats: HL7's regexes, plus the corrections listed in VAL-09 and VAL-10.
+namespace rhesus.formats
+
+/// Compiled patterns, made when a type is first met.
+pub struct Formats {
+    priv compiled: Vec<Option<regex.Matcher>>
+}
+
+pub fn Formats.new() -> Formats {
+    let compiled: Vec<Option<regex.Matcher>> = []
+    for _ in rhesus.rules.TYPES { compiled.push(.None) }
+    Formats { compiled }
+}
+
+/// Whether `text` matches HL7's regex for the type. `\s` is ASCII whitespace.
+priv fn Formats.matches(mut f: Formats, type_at: u64, text: str) -> bool {
+    let pattern = rhesus.rules.TYPES[type_at].pattern
+    if pattern.is_empty() { return true }
+    if f.compiled[type_at].is_none() {
+        let made = try regex.Matcher.compile(pattern, .{ unicode: false })
+        f.compiled[type_at] = made.ok()
+    }
+    // `INV-VAL-05` tests that every pattern compiles, so a missing matcher means a rejected value.
+    match f.compiled[type_at] {
+        .Some(m) => m.matches(text),
+        .None => false,
+    }
+}
+
+priv fn number_at(text: str, from: u64, count: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..from + count { n = n * 10 + (text.byte(i) - '0').to_u64() }
+    n
+}
+
+/// Whether the day exists. `text` already matches a date regex.
+priv fn real_day(text: str) -> bool {
+    if text.len() < 10 { return true }
+    let year = number_at(text, 0, 4)
+    let month = number_at(text, 5, 2)
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let days: u64 = match month {
+        2 => if leap { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+    number_at(text, 8, 2) <= days
+}
+
+/// Whether a whole number fits in 32 bits, signed. Works on the digits, so nothing is rounded.
+priv fn fits_32_bits(text: str) -> bool {
+    if text.len() > 11 { return false }
+    let n = std.num.parse_i64(text) ?? std.i64.MAX
+    n >= -2147483648 && n <= 2147483647
+}
+
+/// Whether base64 text is complete and padded. HL7's regex allows `=` anywhere.
+priv fn padded(text: str) -> bool {
+    let size: u64 = 0
+    let pads: u64 = 0
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c == ' ' || (c >= 9 && c <= 13) { continue }
+        size += 1
+        if c == '=' { pads += 1 } else if pads > 0 { return false }
+    }
+    size % 4 == 0 && pads <= 2
+}
+
+priv fn has_forbidden_control(text: str) -> bool {
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c < 32 && c != '\t' && c != '\n' && c != '\r' { return true }
+    }
+    false
+}
+
+priv fn too_long(text: str, max_length: u64) -> bool {
+    if max_length == 0 || text.len() <= max_length { return false }
+    let characters: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) & 0xC0 != 0x80 { characters += 1 }
+    }
+    characters > max_length
+}
+
+/// Whether `text`, a string's content or a number's digits, is a valid value of the type.
+pub fn Formats.accepts(mut f: Formats, type_at: u64, text: str) -> bool {
+    let rule = rhesus.rules.TYPES[type_at]
+    if too_long(text, rule.max_length) { return false }
+    if rule.name == "string" { return true }
+    if rule.name == "markdown" { return !has_forbidden_control(text) }
+    if !f.matches(type_at, text) { return false }
+    match rule.name {
+        "date" | "dateTime" | "instant" => real_day(text),
+        "integer" | "unsignedInt" | "positiveInt" => fits_32_bits(text),
+        "base64Binary" => padded(text),
+        _ => true,
+    }
+}
+
+/// What a value of the type should look like.
+pub fn expected(type_at: u64) -> str {
+    let rule = rhesus.rules.TYPES[type_at]
+    match rule.name {
+        "date" => "expected a real date as YYYY, YYYY-MM or YYYY-MM-DD",
+        "dateTime" => "expected a real date as YYYY, YYYY-MM, YYYY-MM-DD or YYYY-MM-DDThh:mm:ss with a time zone",
+        "instant" => "expected a real date and time as YYYY-MM-DDThh:mm:ss with a time zone",
+        "time" => "expected a time as hh:mm:ss, without a time zone",
+        "integer" => "expected a whole number from -2147483648 to 2147483647",
+        "unsignedInt" => "expected a whole number from 0 to 2147483647",
+        "positiveInt" => "expected a whole number from 1 to 2147483647",
+        "decimal" => "expected a decimal number",
+        "base64Binary" => "expected base64 text with correct padding",
+        "id" => "expected an id of 1 to 64 letters, digits, '-' and '.'",
+        "code" => "expected a code without leading, trailing or repeated spaces",
+        "uri" | "url" | "canonical" => "expected a ${rule.name} without spaces",
+        "oid" => "expected an OID as urn:oid:1.2.3",
+        "uuid" => "expected a UUID as urn:uuid: and lowercase hexadecimal digits",
+        "markdown" => "expected at most 1048576 characters, and no control characters except tab and line breaks",
+        "string" => "expected at most 1048576 characters",
+        _ => "expected a valid ${rule.name}",
+    }
+}

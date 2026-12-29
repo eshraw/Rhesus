@@ -1,0 +1,98 @@
+/// Turns bytes into a JSON tree, or into one readable error (VAL-03).
+namespace rhesus.read
+
+pub const MAX_BYTES: u64 = 67_108_864
+
+/// Why the input could not be read, as one line of text.
+pub struct Unreadable {
+    pub reason: str
+}
+
+/// `at` as a line and a column, both counted from 1. Columns count characters.
+priv fn position(bytes: [u8], at: u64) -> str {
+    let line: u64 = 1
+    let column: u64 = 1
+    for i in 0..std.num.min(at, bytes.len()) {
+        let c: u8 = bytes[i]
+        if c == '\n' {
+            line += 1
+            column = 1
+        } else if c & 0xC0 != 0x80 {
+            column += 1
+        }
+    }
+    "line $line, column $column"
+}
+
+/// Where the bytes stop being UTF-8, or `.None`.
+priv fn bad_utf8(bytes: [u8]) -> Option<u64> {
+    if std.bytes.is_valid_utf8(bytes) { return .None }
+    let at: u64 = 0
+    while at < bytes.len() {
+        if bytes[at] < 128 {
+            at += 1
+            continue
+        }
+        let next = std.bytes.utf8_step(bytes, at) ?? at
+        if next <= at { return .Some(at) }
+        at = next
+    }
+    .Some(at)
+}
+
+priv fn hex4(bytes: [u8], at: u64) -> u32 {
+    let value: u32 = 0
+    for i in at..at + 4 {
+        if i >= bytes.len() { return 0 }
+        let c: u8 = bytes[i]
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else { (c | 32) - 'a' + 10 }
+        value = value * 16 + digit.to_u32()
+    }
+    value
+}
+
+/// The first `\u` escape that is half of a surrogate pair. `std.json` lets these through.
+/// The bytes are already known to be valid JSON, where a backslash only occurs in strings.
+priv fn half_surrogate(bytes: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    while at < bytes.len() {
+        if bytes[at] != '\\' {
+            at += 1
+            continue
+        }
+        if bytes[at + 1] != 'u' {
+            at += 2
+            continue
+        }
+        let unit = hex4(bytes, at + 2)
+        if unit >= 0xDC00 && unit <= 0xDFFF { return .Some(at) }
+        if unit >= 0xD800 && unit <= 0xDBFF {
+            let paired = at + 7 < bytes.len() && bytes[at + 6] == '\\' && bytes[at + 7] == 'u'
+            let low = if paired { hex4(bytes, at + 8) } else { 0 }
+            if low < 0xDC00 || low > 0xDFFF { return .Some(at) }
+            at += 12
+            continue
+        }
+        at += 6
+    }
+    .None
+}
+
+pub fn parse(input: [u8]) -> std.json.Value fails { Unreadable } {
+    if input.len() > MAX_BYTES { fail Unreadable { reason: "the input is larger than 64 MiB" } }
+    let marked = input.len() >= 3 && input[0] == 0xEF && input[1] == 0xBB && input[2] == 0xBF
+    let bytes = if marked { input[3..] } else { input[..] }
+    if bad_utf8(bytes) is .Some(at) {
+        fail Unreadable { reason: "${position(bytes, at)}: the text is not valid UTF-8" }
+    }
+    let value = try { std.json.Value.parse_bytes(bytes)? } catch {
+        std.json.Bad { at, expected, found, .. } => {
+            let found_end = if found is .End && at >= bytes.len() { ", but the input ends here" } else { "" }
+            fail Unreadable { reason: "${position(bytes, at)}: not valid JSON, expected $expected$found_end" }
+        }
+    }
+    if half_surrogate(bytes) is .Some(at) {
+        fail Unreadable { reason: "${position(bytes, at)}: the escape is half of a surrogate pair" }
+    }
+    value
+}

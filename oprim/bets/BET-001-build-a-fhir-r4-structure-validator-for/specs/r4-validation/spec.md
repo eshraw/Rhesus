@@ -33,7 +33,7 @@ Output does not depend on the time, locale, environment, network, file name or h
 No check is written by hand for a named resource. Any departure from the definitions is one of the corrections in VAL-10.
 
 ### Requirement: VAL-01 The command SHALL report the verdict in its output and exit code
-`rhesus <file>` checks one file. Verdicts and problems go to standard output, errors to standard error. There is one problem per line, as `<path>: <message>`.
+`rhesus <file>` checks one file. Verdicts and problems go to standard output, errors to standard error. There is one problem per line, as `<path>: <message>`. At most 1,000 problems and 1,000 skipped parts are listed, followed by the number left out, so that a hostile file cannot exhaust memory.
 
 | Result | First line | Exit code |
 |---|---|---|
@@ -56,6 +56,11 @@ No check is written by hand for a named resource. Any departure from the definit
 - **WHEN** the input is `{"resourceType":"Patient","active":"yes","foo":1}`
 - **THEN** the first line is `Rh-` and the exit code is 1
 - **AND** both `Patient.active` and `Patient.foo` are reported
+
+#### Scenario: Too many problems to list
+- **WHEN** a Patient has 1,500 unknown fields
+- **THEN** 1,000 problems are listed, followed by a line saying that 500 more were found
+- **AND** the exit code is 1
 
 #### Scenario: Wrong number of arguments
 - **WHEN** `rhesus` runs with no file or with two files

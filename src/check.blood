@@ -1,0 +1,368 @@
+/// Compares a JSON tree with the rule table. Nothing here names a particular resource (INV-VAL-05).
+namespace rhesus.check
+
+/// How many problems, and how many skipped parts, are kept. The rest are only counted.
+pub const MAX_LISTED: u64 = 1000
+
+/// Something to say about one place in the document.
+pub struct Note {
+    pub path: str
+    pub message: str
+}
+
+pub struct Report {
+    pub problems: Vec<Note>
+    pub more_problems: u64 = 0
+    pub skipped: Vec<Note>
+    pub more_skipped: u64 = 0
+    /// The type of a resource that is real but has no rules yet, so nothing was checked.
+    pub unsupported: Option<str> = .None
+}
+
+priv struct Walk {
+    report: Report
+    formats: rhesus.formats.Formats
+}
+
+priv fn Walk.problem(mut w: Walk, path: str, message: str) {
+    if w.report.problems.len() < MAX_LISTED {
+        w.report.problems.push(Note { path: path.clone(), message: message.clone() })
+    } else {
+        w.report.more_problems += 1
+    }
+}
+
+priv fn Walk.skip(mut w: Walk, path: str, message: str) {
+    if w.report.skipped.len() < MAX_LISTED {
+        w.report.skipped.push(Note { path: path.clone(), message: message.clone() })
+    } else {
+        w.report.more_skipped += 1
+    }
+}
+
+priv fn is_identifier(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c: u8 = name.byte(i)
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        if !letter && (i == 0 || c < '0' || c > '9') { return false }
+    }
+    true
+}
+
+/// `parent` with one more name. A name that is not a plain identifier is quoted and escaped, so
+/// that a path is always one line of printable ASCII.
+priv fn child(parent: str, name: str) -> str {
+    if is_identifier(name) { return "$parent.$name" }
+    let quoted = std.bytes.Bytes.new()
+    std.json.push_str_with(mut quoted, name, .{ escape_del: true, escape_non_ascii: true })
+    "$parent[${quoted.to_str() ?? "?"}]"
+}
+
+/// An object's members, with their names sorted when there are many of them.
+priv struct Members {
+    order: Vec<u64>
+}
+
+const SMALL: u64 = 24
+
+priv fn Members.new(keys: [str]) -> Members {
+    let order: Vec<u64> = []
+    if keys.len() > SMALL {
+        for i in 0..keys.len() { order.push(i) }
+        order.sort_by { a, b => if keys[a] == keys[b] { a.cmp(b) } else { keys[a].cmp(keys[b]) } }
+    }
+    Members { order }
+}
+
+/// The position of the first member called `name`.
+priv fn Members.find(m: Members, keys: [str], name: str) -> Option<u64> {
+    if m.order.is_empty() {
+        for i in 0..keys.len() {
+            if keys[i] == name { return .Some(i) }
+        }
+        return .None
+    }
+    let low: u64 = 0
+    let high = m.order.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if keys[m.order[middle]] < name { low = middle + 1 } else { high = middle }
+    }
+    if low < m.order.len() && keys[m.order[low]] == name { .Some(m.order[low]) } else { .None }
+}
+
+priv fn type_named(name: str) -> Option<u64> {
+    for i in 0..rhesus.rules.TYPES.len() {
+        if rhesus.rules.TYPES[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn listed(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+/// The position in the field table of the type's field called `name`.
+priv fn field_named(type_at: u64, name: str) -> Option<u64> {
+    let rule = rhesus.rules.TYPES[type_at]
+    for i in rule.first..rule.first + rule.count {
+        if rhesus.rules.FIELDS[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether the field holds a primitive that can have an extension in a `_` field.
+priv fn is_extensible(field_at: u64) -> bool {
+    let field = rhesus.rules.FIELDS[field_at]
+    let form = rhesus.rules.TYPES[field.type_at].form
+    !field.plain && form != .Object && form != .Resource
+}
+
+/// A readable example of a choice field: the string one if there is one, else the first.
+priv fn example_choice(type_at: u64, first: u64) -> str {
+    let rule = rhesus.rules.TYPES[type_at]
+    for i in first..rule.first + rule.count {
+        let field = rhesus.rules.FIELDS[i]
+        if field.element != rhesus.rules.FIELDS[first].element { break }
+        if rhesus.rules.TYPES[field.type_at].name == "string" { return field.name.clone() }
+    }
+    rhesus.rules.FIELDS[first].name.clone()
+}
+
+priv fn unknown(type_at: u64, name: str) -> str {
+    let rule = rhesus.rules.TYPES[type_at]
+    for i in rule.first..rule.first + rule.count {
+        if rhesus.rules.FIELDS[i].element == "$name[x]" {
+            return "add the type to the name, as in ${example_choice(type_at, i)}"
+        }
+    }
+    "unknown field of ${rule.name}"
+}
+
+/// Checks one value that is not in an array against its type.
+priv fn Walk.value(mut w: Walk, type_at: u64, v: std.json.Value, path: str) {
+    let rule = rhesus.rules.TYPES[type_at]
+    match v {
+        .Null => w.problem(path, "null is not allowed here"),
+        .List { .. } => w.problem(path, "expected a single value, not an array"),
+        .Object { keys, values } => {
+            if rule.form == .Resource {
+                w.contained(keys.view_of(), values.view_of(), path)
+            } else if rule.form == .Object {
+                w.object(type_at, keys.view_of(), values.view_of(), path, false)
+            } else {
+                w.problem(path, wrong_form(rule))
+            }
+        }
+        .Str { value } => {
+            if rule.form != .Text {
+                w.problem(path, wrong_form(rule))
+            } else if value.is_empty() {
+                w.problem(path, "a string must not be empty")
+            } else if !w.formats.accepts(type_at, value) {
+                w.problem(path, rhesus.formats.expected(type_at))
+            }
+        }
+        .Number { value } => {
+            if rule.form != .Number {
+                w.problem(path, wrong_form(rule))
+            } else if !w.formats.accepts(type_at, value.text) {
+                w.problem(path, rhesus.formats.expected(type_at))
+            }
+        }
+        .Bool { .. } => {
+            if rule.form != .Bool { w.problem(path, wrong_form(rule)) }
+        }
+    }
+}
+
+priv fn wrong_form(rule: rhesus.rules.TypeRule) -> str {
+    match rule.form {
+        .Object => "expected an object (${rule.name})",
+        .Resource => "expected a resource object",
+        .Text => "expected a JSON string (${rule.name})",
+        .Number => "expected a JSON number (${rule.name})",
+        .Bool => "expected true or false, without quotes",
+    }
+}
+
+/// Checks a field's value. `pair` is the content of its `_` field, when there is one.
+priv fn Walk.field(mut w: Walk, field_at: u64, v: std.json.Value, pair: Option<view std.json.Value>, path: str) {
+    let field = rhesus.rules.FIELDS[field_at]
+    if !field.many {
+        w.value(field.type_at, v, path)
+        return
+    }
+    let .List { items } = v else {
+        w.problem(path, if v is .Null { "null is not allowed here" } else { "expected an array" })
+        return
+    }
+    if items.len() == 0 { w.problem(path, "an array must not be empty") }
+    for i in 0..items.len() {
+        if items[i] is .Null && is_extensible(field_at) {
+            if !present_at(pair, i) { w.problem("$path[$i]", "null needs an id or extension at the same position in the _ field") }
+        } else {
+            w.value(field.type_at, items[i], "$path[$i]")
+        }
+    }
+}
+
+/// Whether `list` is an array with something other than null at `i`.
+priv fn present_at(list: Option<view std.json.Value>, i: u64) -> bool {
+    let .Some(v) = list else { return false }
+    let .Some(item) = v.at_view(i) else { return false }
+    !(item is .Null)
+}
+
+/// Checks the `_` field of a primitive. `plain` is the primitive's own value, when there is one.
+priv fn Walk.extended(mut w: Walk, field_at: u64, v: std.json.Value, plain: Option<view std.json.Value>, path: str) {
+    let .Some(element) = type_named("Element") else { return }
+    if !rhesus.rules.FIELDS[field_at].many {
+        w.value(element, v, path)
+        return
+    }
+    let .List { items } = v else {
+        w.problem(path, if v is .Null { "null is not allowed here" } else { "expected an array" })
+        return
+    }
+    if items.len() == 0 { w.problem(path, "an array must not be empty") }
+    if plain is .Some(values) {
+        if values is .List { .. } && items.len() > 0 && values.len() > 0 && values.len() != items.len() {
+            w.problem(path, "expected as many items as in the array without _")
+        }
+    }
+    for i in 0..items.len() {
+        if items[i] is .Null {
+            // When the value is there too, its own check reports a position that is null in both.
+            if plain.is_none() { w.problem("$path[$i]", "null needs a value at the same position in the array without _") }
+        } else {
+            w.value(element, items[i], "$path[$i]")
+        }
+    }
+}
+
+/// Checks an object's members against a type. `is_resource` allows `resourceType`.
+priv fn Walk.object(mut w: Walk, type_at: u64, keys: [str], values: [std.json.Value], path: str, is_resource: bool) {
+    if keys.len() == 0 {
+        w.problem(path, "an object must not be empty")
+        return
+    }
+    let rule = rhesus.rules.TYPES[type_at]
+    let members = Members.new(keys)
+    // For each field of the type, whether the document uses it.
+    let used: Vec<bool> = Vec.filled(rule.count, false)
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if is_resource && key == "resourceType" { continue }
+        let at = child(path, key)
+        if (members.find(keys, key) ?? i) != i { w.problem(at, "duplicate field") }
+
+        let extended = false
+        let found = field_named(type_at, key)
+        if found.is_none() && key.starts_with("_") {
+            let base: view str = key[1..]
+            found = field_named(type_at, base)
+            extended = true
+            if found is .Some(f) && !is_extensible(f) {
+                w.problem(at, "only primitive values can have a _ field")
+                continue
+            }
+        }
+        let .Some(field_at) = found else {
+            w.problem(at, unknown(type_at, key))
+            continue
+        }
+
+        let field = rhesus.rules.FIELDS[field_at]
+        for k in 0..rule.count {
+            let other = rhesus.rules.FIELDS[rule.first + k]
+            if used[k] && other.element == field.element && other.name != field.name {
+                w.problem(at, "only one ${field.element} is allowed, and ${other.name} is already there")
+                break
+            }
+        }
+        used[field_at - rule.first] = true
+
+        if extended {
+            let plain = if members.find(keys, field.name) is .Some(p) { Option<view std.json.Value>.Some(values[p]) } else { Option<view std.json.Value>.None }
+            w.extended(field_at, values[i], plain, at)
+        } else {
+            let pair = if field.many && is_extensible(field_at) { members.find(keys, "_$key") } else { Option<u64>.None }
+            let pair_value = if pair is .Some(p) { Option<view std.json.Value>.Some(values[p]) } else { Option<view std.json.Value>.None }
+            w.field(field_at, values[i], pair_value, at)
+        }
+    }
+
+    // Fields are sorted by element, so the fields of one choice are neighbours.
+    let k: u64 = 0
+    while k < rule.count {
+        let field = rhesus.rules.FIELDS[rule.first + k]
+        let present = false
+        while k < rule.count && rhesus.rules.FIELDS[rule.first + k].element == field.element {
+            if used[k] { present = true }
+            k += 1
+        }
+        if field.required && !present { w.problem("$path.${field.element}", "required, but missing") }
+    }
+}
+
+/// What an object says its resource type is.
+priv enum Kind {
+    Supported { type_at: u64 }
+    Unsupported { name: str }
+    Unclear { message: str }
+}
+
+priv fn resource_kind(keys: [str], values: [std.json.Value]) -> Kind {
+    let found: Option<u64> = .None
+    for i in 0..keys.len() {
+        if keys[i] != "resourceType" { continue }
+        if found.is_some() { return .Unclear("duplicate field") }
+        found = .Some(i)
+    }
+    let .Some(at) = found else { return .Unclear("required, but missing") }
+    let .Str { value } = values[at] else { return .Unclear("expected a JSON string") }
+    if listed(rhesus.rules.SUPPORTED, value) {
+        if type_named(value) is .Some(type_at) { return .Supported(type_at) }
+    }
+    if listed(rhesus.rules.RESOURCES, value) { return .Unsupported(value.clone()) }
+    .Unclear("not an R4 resource type")
+}
+
+priv fn Walk.contained(mut w: Walk, keys: [str], values: [std.json.Value], path: str) {
+    if keys.len() == 0 {
+        w.problem(path, "an object must not be empty")
+        return
+    }
+    match resource_kind(keys, values) {
+        .Supported(type_at) => w.object(type_at, keys, values, path, true),
+        .Unsupported(name) => w.skip(path, "$name is not supported yet"),
+        .Unclear(message) => {
+            w.problem("$path.resourceType", message)
+            w.skip(path, "its resource type is not known")
+        }
+    }
+}
+
+/// Checks a whole document.
+pub fn document(v: std.json.Value) -> Report {
+    let w = Walk { report: Report { problems: [], skipped: [] }, formats: rhesus.formats.Formats.new() }
+    match v {
+        .Object { keys, values } => {
+            match resource_kind(keys.view_of(), values.view_of()) {
+                .Supported(type_at) => w.object(type_at, keys.view_of(), values.view_of(), rhesus.rules.TYPES[type_at].name, true),
+                .Unsupported(name) => { w.report.unsupported = .Some(name.clone()) }
+                .Unclear(message) => {
+                    w.problem("(root).resourceType", message)
+                    w.skip("(root)", "its resource type is not known")
+                }
+            }
+        }
+        _ => w.problem("(root)", "expected a FHIR resource, which is a JSON object"),
+    }
+    w.report
+}
