@@ -233,6 +233,13 @@ test "VAL-10 resource ids" {
     expect_valid(patient(r#""name":[{"id":"any_text","family":"Chalmers"}]"#))
 }
 
+test "VAL-10 whitespace in codes" {
+    expect_valid(patient(r#""gender":"a b""#))
+    expect_problems(patient(r#""gender":"a\tb""#), ["Patient.gender"])
+    expect_problems(patient(r#""gender":"a\nb""#), ["Patient.gender"])
+    expect_problems(patient(r#""gender":"a  b""#), ["Patient.gender"])
+}
+
 test "VAL-10 control characters" {
     expect_valid(observation(r#""valueString":"page 1\fpage 2""#))
     expect_problems(observation(r#""note":[{"text":"page 1\fpage 2"}]"#), ["Observation.note[0].text"])

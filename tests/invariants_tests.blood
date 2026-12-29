@@ -30,7 +30,7 @@ priv fn has_unchecked(v: std.json.Value) -> bool {
 priv fn honest(json: str) -> bool {
     let got = rhesus.run(json)
     if got.code == 2 { return got.out.is_empty() }
-    if !got.out.contains("\nNot checked: terminology, profiles, invariants, reference targets, narrative XHTML\n") { return false }
+    if !got.out.contains("\nNot checked: terminology, profiles, invariants, reference targets, unique ids, absolute URLs, narrative XHTML\n") { return false }
     let full = got.out.starts_with("Rh+\n")
     if full != (got.code == 0) { return false }
     if got.out.starts_with("Rh+ (partial)\n") != (got.code == 3) { return false }

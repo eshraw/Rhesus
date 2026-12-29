@@ -67,7 +67,7 @@ No check is written by hand for a named resource. Any departure from the definit
 - **THEN** a usage line is written to standard error and the exit code is 2
 
 ### Requirement: VAL-02 Every verdict SHALL say what was not checked
-The last line of every verdict lists the checks Rhesus never does: terminology, profiles, invariants, reference targets and narrative XHTML. These alone do not make a result partial. A contained resource of a type Rhesus does not support is skipped and does. Each skipped part is listed on its own line with its path and the reason, so that the reader can decide whether the result is good enough. When there are also problems, the exit code is 1.
+The last line of every verdict lists the checks Rhesus never does: terminology, profiles, invariants, reference targets, whether ids are unique, whether URLs are absolute, and narrative XHTML. These alone do not make a result partial. A contained resource of a type Rhesus does not support is skipped and does. Each skipped part is listed on its own line with its path and the reason, so that the reader can decide whether the result is good enough. When there are also problems, the exit code is 1.
 
 #### Scenario: Checks that are never done
 - **WHEN** a Patient with `"gender":"banana"` is checked
@@ -314,6 +314,7 @@ Each correction follows the text of the R4 spec, which the machine-readable defi
 |---|---|
 | A resource `id` has the format of the `id` type | The definitions type it as a plain string, so any text would pass |
 | `string` accepts all control characters | The regex rejects form feed and vertical tab, but the text only says they SHOULD NOT be used |
+| `code` allows no whitespace except single spaces | The text says so; the regex also accepts a tab or line break between words |
 | `markdown` rejects control characters other than tab, line feed and carriage return | The text says SHALL NOT; the regex accepts most of them |
 | The stricter checks for dates, 32-bit integers and base64 in VAL-09 | The spec says that its regexes accept some invalid values |
 
@@ -331,6 +332,10 @@ Each correction follows the text of the R4 spec, which the machine-readable defi
 #### Scenario: Element ids stay plain strings
 - **WHEN** a Patient contains `"name":[{"id":"any_text","family":"Chalmers"}]`
 - **THEN** the verdict is `Rh+`
+
+#### Scenario: Tab in a code
+- **WHEN** a Patient has `"gender":"a\tb"`
+- **THEN** a problem is reported at `Patient.gender`
 
 #### Scenario: Form feed in a string
 - **WHEN** an otherwise valid Observation contains `"valueString":"page 1\fpage 2"`

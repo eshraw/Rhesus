@@ -67,6 +67,15 @@ priv fn padded(text: str) -> bool {
     size % 4 == 0 && pads <= 2
 }
 
+/// Whether spaces are the only whitespace. HL7's regex for codes accepts any kind.
+priv fn only_spaces(text: str) -> bool {
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c >= 9 && c <= 13 { return false }
+    }
+    true
+}
+
 priv fn has_forbidden_control(text: str) -> bool {
     for i in 0..text.len() {
         let c: u8 = text.byte(i)
@@ -95,6 +104,7 @@ pub fn Formats.accepts(mut f: Formats, type_at: u64, text: str) -> bool {
         "date" | "dateTime" | "instant" => real_day(text),
         "integer" | "unsignedInt" | "positiveInt" => fits_32_bits(text),
         "base64Binary" => padded(text),
+        "code" => only_spaces(text),
         _ => true,
     }
 }
@@ -113,7 +123,7 @@ pub fn expected(type_at: u64) -> str {
         "decimal" => "expected a decimal number",
         "base64Binary" => "expected base64 text with correct padding",
         "id" => "expected an id of 1 to 64 letters, digits, '-' and '.'",
-        "code" => "expected a code without leading, trailing or repeated spaces",
+        "code" => "expected a code with only single spaces between words, and none around it",
         "uri" | "url" | "canonical" => "expected a ${rule.name} without spaces",
         "oid" => "expected an OID as urn:oid:1.2.3",
         "uuid" => "expected a UUID as urn:uuid: and lowercase hexadecimal digits",

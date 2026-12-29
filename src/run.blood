@@ -2,7 +2,7 @@
 namespace rhesus
 
 /// Kinds of check that Rhesus never does (VAL-02).
-const NEVER_CHECKED: str = "Not checked: terminology, profiles, invariants, reference targets, narrative XHTML\n"
+const NEVER_CHECKED: str = "Not checked: terminology, profiles, invariants, reference targets, unique ids, absolute URLs, narrative XHTML\n"
 
 pub struct Outcome {
     pub code: u8

@@ -18,7 +18,7 @@ pub fn verdict(json: str) -> str {
 
 pub fn expect_valid(json: str) needs { std.test.Asserts } {
     let got = rhesus.run(json)
-    std.test.assert_eq("output for $json", got.out, "Rh+\nNot checked: terminology, profiles, invariants, reference targets, narrative XHTML\n")
+    std.test.assert_eq("output for $json", got.out, "Rh+\nNot checked: terminology, profiles, invariants, reference targets, unique ids, absolute URLs, narrative XHTML\n")
     std.test.assert_eq("exit code for $json", got.code, 0u8)
 }
 
