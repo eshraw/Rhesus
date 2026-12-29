@@ -1,0 +1,87 @@
+{
+  "tc--fmt-06-observation.json": [
+    "Rhesus",
+    "https://www.rfc-editor.org/rfc/rfc8259#section-7",
+    "The Java validator refuses the escape `\\f`, which is valid JSON (RFC 8259). HL7's expected outcome for this test has no error."
+  ],
+  "tc--fmt-15-patient.json": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/json.html",
+    "'Property names SHALL be unique.' The Java validator says nothing about a duplicate `resourceType`. HL7's expected outcome for this test is an error."
+  ],
+  "tc--dt-06-patient.json": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/datatypes.html#unsignedInt",
+    "An unsignedInt is at most 2,147,483,647. HL7's expected outcome for this test is an error at the same element."
+  ],
+  "tc--nar-04-patient.json": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/narrative.html",
+    "`Narrative.status` is required. HL7's expected outcome for this test is the same error."
+  ],
+  "m0100": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/extensibility.html",
+    "The definitions type `Extension.url` as a plain system string, not a FHIR element, so it cannot carry an id or extensions."
+  ],
+  "m0610": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/extensibility.html",
+    "The definitions type `Extension.url` as a plain system string, not a FHIR element, so it cannot carry an id or extensions."
+  ],
+  "m0712": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/extensibility.html",
+    "The definitions type `Extension.url` as a plain system string, not a FHIR element, so it cannot carry an id or extensions."
+  ],
+  "m0653": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/datatypes.html#code",
+    "A code has 'at least one character and no leading or trailing whitespace'. This one is a single space. The Java validator reports it only as a missing code from the value set."
+  ],
+  "tc--tx-28-observation.json": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/datatypes.html#code",
+    "The `language` value has the format of a code. Whether it is a real language is terminology. HL7's expected outcome for this test has no error."
+  ],
+  "tc--tx-28-2-observation.json": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/datatypes.html#code",
+    "The `language` value has the format of a code. Whether it is a real language is terminology. HL7's expected outcome for this test has no error."
+  ],
+  "tc--tx-28-3-observation.json": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/datatypes.html#code",
+    "The `language` value has the format of a code. Whether it is a real language is terminology. HL7's expected outcome for this test has no error."
+  ],
+  "m0319": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/json.html#primitive",
+    "HL7's JSON page says that nulls are used 'to fill out both arrays' so that values and extensions line up, so arrays of different lengths are wrong. The page does not use the word SHALL here, so this is the least certain of these judgments."
+  ],
+  "m0400": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/json.html#primitive",
+    "HL7's JSON page says that nulls are used 'to fill out both arrays' so that values and extensions line up, so arrays of different lengths are wrong. The page does not use the word SHALL here, so this is the least certain of these judgments."
+  ],
+  "m0411": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/json.html#primitive",
+    "HL7's JSON page says that nulls are used 'to fill out both arrays' so that values and extensions line up, so arrays of different lengths are wrong. The page does not use the word SHALL here, so this is the least certain of these judgments."
+  ],
+  "m0470": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/json.html#primitive",
+    "HL7's JSON page says that nulls are used 'to fill out both arrays' so that values and extensions line up, so arrays of different lengths are wrong. The page does not use the word SHALL here, so this is the least certain of these judgments."
+  ],
+  "m0513": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/json.html#primitive",
+    "HL7's JSON page says that nulls are used 'to fill out both arrays' so that values and extensions line up, so arrays of different lengths are wrong. The page does not use the word SHALL here, so this is the least certain of these judgments."
+  ],
+  "m0728": [
+    "Rhesus",
+    "https://hl7.org/fhir/R4/json.html#primitive",
+    "HL7's JSON page says that nulls are used 'to fill out both arrays' so that values and extensions line up, so arrays of different lengths are wrong. The page does not use the word SHALL here, so this is the least certain of these judgments."
+  ]
+}
