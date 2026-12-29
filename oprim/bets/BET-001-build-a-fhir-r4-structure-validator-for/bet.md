@@ -1,0 +1,38 @@
+---
+status: decided
+lane: now
+rank: 10
+blocked_by: []
+---
+# Decision: BET-001 Build a FHIR R4 structure validator for Patient and Observation
+
+## Status
+- Date: 2026-12-29
+- Owner: Eshane
+- Review date: 2027-01-12
+
+## Door type
+- [x] 2-way door (reversible — safe to try, easy to undo)
+- [ ] 1-way door (hard to reverse — requires higher confidence before committing)
+
+## Why now
+- Fast local validator: HL7's official validator is a Java program; we want a small native command-line tool, with no JVM, for quick structure checks.
+- A project needs FHIR structure checks. Open question: which project, and what does it need first?
+- Learning and portfolio: learn FHIR and Blood, and have a finished public project to show.
+
+## Scope
+- In: FHIR R4 (4.0.1), JSON only. Structure checks on Patient and Observation: unknown fields, required fields, cardinality, data types, primitive formats, choice types such as value[x], and nested datatypes.
+- Out: terminology, custom profiles, FHIRPath invariants, XML, R5, resolving references.
+
+## Alternatives considered
+- Use HL7's Java validator as is: rejected because it needs a JVM.
+
+## Expected outcomes
+- In-scope verdicts explained: 0% (nothing exists yet) -> 100% by 2027-01-12. A verdict is explained when it matches HL7's Java validator, or is a listed disagreement where the FHIR R4 spec supports Rhesus. Corpus: HL7's 87 R4 Patient and Observation examples, plus the in-scope R4 cases from fhir-test-cases.
+
+## Kill criteria / rollback trigger
+- Kill the bet if, on 2027-01-12, in-scope agreement with HL7's Java validator is below 90%, or any false "Rh+" is still unfixed. A false "Rh+" is a file Rhesus passes that has an in-scope problem according to the FHIR R4 spec.
+
+## Links
+- PDRs: <PDR-IDs>
+- OpenSpec change: <path once promoted>
