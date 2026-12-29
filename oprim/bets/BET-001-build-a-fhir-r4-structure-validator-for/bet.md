@@ -46,3 +46,22 @@ outcomes:
 ## Links
 - PDRs: None
 - Spec (delta): oprim/bets/BET-001-build-a-fhir-r4-structure-validator-for/specs/r4-validation/spec.md
+
+## Outcome
+### 2026-12-29 KPI review
+
+**Reviewed by:** <reviewer> (numbers filled in by Claude Code, not yet confirmed)
+
+| Metric | Baseline | Target | Actual | Status |
+|--------|----------|--------|--------|--------|
+| In-scope verdicts explained (%) | 0 | 100 | 100 | hit |
+
+- 340 files: 333 agree with HL7's Java validator (97.9%). The other 7 (2 different verdicts, 5 Java crashes) are listed in `docs/comparison.md`, each judged in favour of Rhesus.
+- Kill criteria: agreement is above 90%. One false "Rh+" was found (tab or line break in a code) and fixed. None is known to remain.
+- The scope list and the judgments were written by Claude Code and need a human check.
+
+#### Decision quality
+<notes>
+
+#### Actions
+- [ ] Record the verdict: close the bet as done or killed

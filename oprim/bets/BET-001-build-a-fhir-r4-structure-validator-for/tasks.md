@@ -32,4 +32,4 @@
 - [x] 5.1 Run HL7's 87 R4 Patient and Observation examples
 - [x] 5.2 Run the R4 Patient and Observation files in `fhir-test-cases`
 - [x] 5.3 Compare with the Java validator and publish every disagreement
-- [ ] 5.4 Record the outcome in the bet's KPI review
+- [x] 5.4 Record the outcome in the bet's KPI review
